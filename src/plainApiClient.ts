@@ -6,6 +6,65 @@ import { uploadFile } from './utils/uploader';
 import { offlineQueue } from './offline/offlineQueue';
 
 const tokenRefreshPromises = new WeakMap<ApiKitConfig, Promise<string | null>>();
+type RequestResult<T> = { data: T | null; error: ApiError | null; status?: number; raw?: any };
+type InFlight = { key: string; promise: Promise<RequestResult<any>>; controller: AbortController | null; subscribers: number; settled: boolean };
+const inFlightReads = new Map<string, InFlight>();
+const configIds = new WeakMap<ApiKitConfig, number>();
+let nextConfigId = 1;
+
+function configId(config: ApiKitConfig): number {
+  let id = configIds.get(config);
+  if (!id) { id = nextConfigId++; configIds.set(config, id); }
+  return id;
+}
+
+function stableEntries(value: Record<string, any> | undefined): string {
+  return Object.entries(value || {})
+    .filter(([, item]) => item !== undefined)
+    .map(([key, item]) => [key.toLowerCase(), String(item)] as const)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, item]) => `${encodeURIComponent(key)}=${encodeURIComponent(item)}`)
+    .join('&');
+}
+
+function readDedupeKey(
+  methodOrConfig: ApiRequestConfig | string,
+  urlOrConfig: string | any | undefined,
+  config: Partial<ApiRequestConfig> | undefined,
+  customConfig: ApiKitConfig | undefined,
+): { key: string; signal?: AbortSignal } | null {
+  const request = typeof methodOrConfig === 'string'
+    ? { method: methodOrConfig, url: urlOrConfig as string, ...config }
+    : methodOrConfig;
+  const apiConfig = customConfig || getApiKitConfig();
+  if (String(request.method || 'GET').toUpperCase() !== 'GET' || request.dedupe === false || apiConfig.dedupe === false || !request.url) return null;
+  const absoluteUrl = request.url.startsWith('http://') || request.url.startsWith('https://') ? request.url : `${apiConfig.baseUrl || ''}${request.url}`;
+  return { key: `${configId(apiConfig)}|${absoluteUrl}|${stableEntries(request.params)}|${stableEntries({ ...apiConfig.headers, ...request.headers })}`, signal: request.signal };
+}
+
+function cancelledResult(): RequestResult<any> { return { data: null, error: { message: 'Request cancelled', isNetworkError: false } }; }
+
+function subscribeToRead<T>(entry: InFlight, signal?: AbortSignal): Promise<RequestResult<T>> {
+  entry.subscribers += 1;
+  return new Promise(resolve => {
+    let finished = false;
+    const finish = (result: RequestResult<T>) => {
+      if (finished) return;
+      finished = true;
+      signal?.removeEventListener('abort', onAbort);
+      entry.subscribers -= 1;
+      if (!entry.settled && entry.subscribers === 0) {
+        if (inFlightReads.get(entry.key) === entry) inFlightReads.delete(entry.key);
+        entry.controller?.abort();
+      }
+      resolve(result);
+    };
+    const onAbort = () => finish(cancelledResult());
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    entry.promise.then(result => finish(result as RequestResult<T>), () => finish(cancelledResult()));
+  });
+}
 
 function cacheKeyFor(url: string, params: Record<string, any> | undefined, namespace?: string): string {
   const query = Object.entries(params || {})
@@ -20,7 +79,7 @@ function canRetry(method: string, config: Partial<ApiRequestConfig>): boolean {
   return method === 'GET' || method === 'PUT' || method === 'DELETE' || Boolean(config.retryUnsafe && config.idempotencyKey);
 }
 
-export async function executeRequest<T = any>(
+async function executeRequestInternal<T = any>(
   methodOrConfig: ApiRequestConfig | string,
   urlOrConfig?: string | any,
   data?: any,
@@ -309,6 +368,42 @@ export async function executeRequest<T = any>(
   }
 
   return { data: null, error: lastError };
+}
+
+/**
+ * Executes a request, sharing identical in-flight GETs while preserving per-caller
+ * cancellation. A caller abort only detaches that caller; the transport aborts once
+ * every subscriber has detached.
+ */
+export async function executeRequest<T = any>(
+  methodOrConfig: ApiRequestConfig | string,
+  urlOrConfig?: string | any,
+  data?: any,
+  config?: Partial<ApiRequestConfig>,
+  customConfig?: ApiKitConfig,
+  customEngine?: ApiEngine,
+): Promise<RequestResult<T>> {
+  const dedupe = readDedupeKey(methodOrConfig, urlOrConfig, config, customConfig);
+  if (!dedupe) return executeRequestInternal<T>(methodOrConfig, urlOrConfig, data, config, customConfig, customEngine);
+
+  let entry = inFlightReads.get(dedupe.key);
+  if (!entry) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const sharedConfig = typeof methodOrConfig === 'string'
+      ? { ...(config || {}), signal: controller?.signal }
+      : { ...methodOrConfig, signal: controller?.signal };
+    const sharedPromise = typeof methodOrConfig === 'string'
+      ? executeRequestInternal<any>(methodOrConfig, urlOrConfig, data, sharedConfig, customConfig, customEngine)
+      : executeRequestInternal<any>(sharedConfig as ApiRequestConfig, undefined, undefined, undefined, customConfig, customEngine);
+    entry = { key: dedupe.key, promise: Promise.resolve(sharedPromise), controller, subscribers: 0, settled: false };
+    inFlightReads.set(dedupe.key, entry);
+    const cleanup = () => {
+      entry!.settled = true;
+      if (inFlightReads.get(dedupe.key) === entry) inFlightReads.delete(dedupe.key);
+    };
+    entry.promise.then(cleanup, cleanup);
+  }
+  return subscribeToRead<T>(entry, dedupe.signal);
 }
 
 export const apiClient = {

@@ -40,7 +40,7 @@ export const fetchEngine: ApiEngine = {
       else if (contentType.includes('json') || contentType.includes('+json')) parsed = await response.json();
       else parsed = await response.text();
       const parsedHeaders: Record<string, string> = {};
-      response.headers.forEach((value, key) => { parsedHeaders[key.toLowerCase()] = value; });
+      response.headers.forEach((value: string, key: string) => { parsedHeaders[key.toLowerCase()] = value; });
       return { data: parsed, status: response.status, headers: parsedHeaders, raw: response };
     } catch (error: any) {
       if (timedOut) {

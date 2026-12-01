@@ -29,6 +29,8 @@ export interface ApiRequestConfig {
   schema?: SchemaValidator<any>;
   cacheTtlMs?: number;
   skipCache?: boolean;
+  /** Set false to opt out of default in-flight GET de-duplication. */
+  dedupe?: boolean;
   onUploadProgress?: (progress: UploadProgress) => void;
   offlineQueue?: boolean;
   idempotencyKey?: string;
@@ -131,6 +133,8 @@ export interface ApiKitConfig {
   /** Prefix cache entries by user/account to prevent cross-account reads. */
   cacheNamespace?: string;
   offlineMaxRetries?: number;
+  /** Defaults to true. Set false to disable in-flight GET de-duplication globally. */
+  dedupe?: boolean;
 }
 
 export type PaginationMode = 'offset' | 'cursor';
