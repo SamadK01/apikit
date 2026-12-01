@@ -1,0 +1,46 @@
+# react-native-apikit
+
+React Native and Expo API toolkit. v2.2.0. Native `fetch` is the default engine. The package has zero required runtime dependencies; Axios and storage integrations are optional.
+
+## Setup
+
+```ts
+import { configureApiKit, useApi, apiClient } from 'react-native-apikit';
+configureApiKit({ baseUrl: 'https://api.example.com', timeout: 10_000, retry: 2 });
+```
+
+`useApi<T>(): { get, post, put, patch, del, data, loading, error, reset }`
+
+```tsx
+const { get, data, loading, error } = useApi<User>();
+useEffect(() => { get('/me'); }, [get]);
+```
+
+`apiClient.get<T>(url, config)`, `post<T>(url, data, config)`, `put`, `patch`, `del`, and `request` return `{ data, error, status, raw }`.
+
+Identical concurrent GETs are shared by default. `dedupe: false` disables this per request; global `dedupe: false` disables it in `configureApiKit`. An aborted subscriber receives `{ error: { message: 'Request cancelled' } }` without cancelling other callers. The transport is aborted only after all subscribers cancel.
+
+## Pagination
+
+`usePaginatedApi<T>(url, { mode: 'offset' | 'cursor', pageSize, params, getPage })` returns `{ data, loadMore, hasMore, isLoading, isLoadingMore, isRefreshing, refresh, reset }`.
+
+## AI streaming and agent tools
+
+`useAiStream(): { text, isStreaming, tokenCount, stream, stop, reset }`
+
+```tsx
+const { text, stream, stop } = useAiStream();
+await stream('/chat/completions', { body: { model: 'gpt-4o-mini', stream: true, messages }, mode: 'openai' });
+```
+
+`useAgentTool<T>(options)` and `executeAgentTool(options, input)` send a strict function-tool definition, validate returned JSON arguments through `safeParse` or `parse`, and send one correction payload by default for malformed or invalid arguments. `options` requires `{ endpoint, name, description, schema }`; schema may provide `jsonSchema` or `toJSONSchema`. Results include `{ data, error, telemetry, attempts, raw }`.
+
+## Authentication, retries, and offline mutations
+
+Configure `tokenStorage`, `refreshToken`, `onTokenRefreshFailed`, and `onUnauthorized`. A 401 shares one refresh promise per configured client, stores the returned token, and retries the original request once. Failed refresh invokes the configured callbacks.
+
+GET, PUT, and DELETE may retry transient failures. POST/PATCH only retry when both `retryUnsafe: true` and `idempotencyKey` are supplied.
+
+Use `offlineStorage` plus `{ offlineQueue: true, idempotencyKey }` on non-GET mutations. `offlineQueue.sync(apiClient)` replays FIFO mutations. `offlineQueue.startAutoSync(apiClient, subscribe)` connects an app-provided network listener without adding a mandatory NetInfo dependency.
+
+Expo: use `secureStoreToken` after installing `expo-secure-store`. React Native CLI: use `asyncStorageToken` or `mmkvToken` after installing the matching optional package.

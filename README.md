@@ -10,6 +10,22 @@
 
 ApiKit gives React Native and Expo applications one consistent path for REST, authentication, pagination, uploads, offline mutations, and streamed AI responses. It uses native `fetch` by default, has zero required runtime dependencies, and keeps optional platform integrations lazy-loaded.
 
+## When to use ApiKit
+
+Use ApiKit when a React Native or Expo application needs a small typed HTTP layer with component request state, authentication refresh, offline mutation replay, or streaming/agent endpoints. It is a fit for projects that prefer native `fetch` and optional integrations over a mandatory data-fetching runtime.
+
+Choose a full query/cache framework when server-state normalization, mutations across a large query graph, or its devtools and persistence ecosystem are central requirements. ApiKit's cache and offline queue are intentionally narrower.
+
+| Capability | ApiKit | Typical fetch wrapper |
+| --- | --- | --- |
+| Runtime dependencies | 0 required | Varies |
+| Minified JavaScript | <15 KB gzipped | Varies |
+| SSE / token streaming | Yes (`useAiStream`) | Usually custom code |
+| Agent tool calls | Yes (`useAgentTool`) | Usually custom code |
+| Offline mutations | Yes, opt-in queue | Usually custom code |
+| Concurrent GET de-duplication | Yes, enabled by default | Varies |
+| Silent 401 refresh | Yes, configurable | Usually custom code |
+
 ## Install
 
 ```sh
