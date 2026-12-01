@@ -1,47 +1,23 @@
 import { ApiRequestConfig, ApiError, ApiKitConfig, ApiEngine } from './types';
-export declare function executeRequest<T = any>(methodOrConfig: ApiRequestConfig | string, urlOrConfig?: string | any, data?: any, config?: Partial<ApiRequestConfig>, customConfig?: ApiKitConfig, customEngine?: ApiEngine): Promise<{
+type RequestResult<T> = {
     data: T | null;
     error: ApiError | null;
     status?: number;
     raw?: any;
-}>;
+};
+/**
+ * Executes a request, sharing identical in-flight GETs while preserving per-caller
+ * cancellation. A caller abort only detaches that caller; the transport aborts once
+ * every subscriber has detached.
+ */
+export declare function executeRequest<T = any>(methodOrConfig: ApiRequestConfig | string, urlOrConfig?: string | any, data?: any, config?: Partial<ApiRequestConfig>, customConfig?: ApiKitConfig, customEngine?: ApiEngine): Promise<RequestResult<T>>;
 export declare const apiClient: {
-    get<T = any>(url: string, config?: Partial<ApiRequestConfig>): Promise<{
-        data: T | null;
-        error: ApiError | null;
-        status?: number;
-        raw?: any;
-    }>;
-    post<T = any>(url: string, data?: any, config?: Partial<ApiRequestConfig>): Promise<{
-        data: T | null;
-        error: ApiError | null;
-        status?: number;
-        raw?: any;
-    }>;
-    put<T = any>(url: string, data?: any, config?: Partial<ApiRequestConfig>): Promise<{
-        data: T | null;
-        error: ApiError | null;
-        status?: number;
-        raw?: any;
-    }>;
-    patch<T = any>(url: string, data?: any, config?: Partial<ApiRequestConfig>): Promise<{
-        data: T | null;
-        error: ApiError | null;
-        status?: number;
-        raw?: any;
-    }>;
-    del<T = any>(url: string, config?: Partial<ApiRequestConfig>): Promise<{
-        data: T | null;
-        error: ApiError | null;
-        status?: number;
-        raw?: any;
-    }>;
-    request<T = any>(config: ApiRequestConfig): Promise<{
-        data: T | null;
-        error: ApiError | null;
-        status?: number;
-        raw?: any;
-    }>;
+    get<T = any>(url: string, config?: Partial<ApiRequestConfig>): Promise<RequestResult<T>>;
+    post<T = any>(url: string, data?: any, config?: Partial<ApiRequestConfig>): Promise<RequestResult<T>>;
+    put<T = any>(url: string, data?: any, config?: Partial<ApiRequestConfig>): Promise<RequestResult<T>>;
+    patch<T = any>(url: string, data?: any, config?: Partial<ApiRequestConfig>): Promise<RequestResult<T>>;
+    del<T = any>(url: string, config?: Partial<ApiRequestConfig>): Promise<RequestResult<T>>;
+    request<T = any>(config: ApiRequestConfig): Promise<RequestResult<T>>;
     upload<T = any>(url: string, formData: any, config?: Partial<ApiRequestConfig>): Promise<{
         data: T;
         error: null;
@@ -90,3 +66,4 @@ export declare const apiClient: {
         stopAutoSync(): void;
     };
 };
+export {};

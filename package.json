@@ -1,11 +1,13 @@
 {
   "name": "react-native-apikit",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "llms.txt"
   ],
   "scripts": {
     "test": "npm run build && node --test tests/*.test.js",
