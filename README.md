@@ -1,30 +1,34 @@
 # ApiKit
 
-> A small, typed API foundation for React Native and Expo.
+> **Zero-dependency, AI-native API, SWR & LLM streaming toolkit for React Native and Expo.**
 
 [![npm](https://img.shields.io/npm/v/react-native-apikit.svg?style=flat-square)](https://www.npmjs.com/package/react-native-apikit)
 [![license](https://img.shields.io/badge/license-MIT-0ea5e9.svg?style=flat-square)](LICENSE)
-![architecture](https://img.shields.io/badge/architecture-v2.1-111827.svg?style=flat-square)
+![New Architecture](https://img.shields.io/badge/RN%20New%20Architecture-ready-111827.svg?style=flat-square)
+![Expo](https://img.shields.io/badge/Expo-Go%20%26%20Dev%20Builds-4630EB.svg?style=flat-square)
 ![TypeScript](https://img.shields.io/badge/TypeScript-first-3178C6.svg?style=flat-square)
 ![dependencies](https://img.shields.io/badge/runtime%20dependencies-0-10b981.svg?style=flat-square)
 
-ApiKit gives React Native and Expo applications one consistent path for REST, authentication, pagination, uploads, offline mutations, and streamed AI responses. It uses native `fetch` by default, has zero required runtime dependencies, and keeps optional platform integrations lazy-loaded.
+**ApiKit v3** gives React Native & Expo apps one lightweight, tree-shakable toolkit for **AI chat & 60fps LLM streaming**, **live partial JSON (Generative UI)**, **declarative SWR queries (`useQuery`)**, **optimistic mutations (`useMutation`)**, **silent 401 token refresh**, **upload progress**, and **offline-first sync** — with **zero runtime dependencies**, **zero Node polyfills**, and **dual ESM + CJS subpath exports**.
 
-## When to use ApiKit
+## Why ApiKit in the AI Era?
 
-Use ApiKit when a React Native or Expo application needs a small typed HTTP layer with component request state, authentication refresh, offline mutation replay, or streaming/agent endpoints. It is a fit for projects that prefer native `fetch` and optional integrations over a mandatory data-fetching runtime.
+Building a modern React Native app usually forces you to glue together 4–5 packages (`axios`, `tanstack-query`, `ai` + ReadableStream polyfills, custom SSE parsers, custom 401 refresh queues, custom offline sync). ApiKit ships all of them cleanly in one pure-JS, Hermes-friendly, New-Architecture-ready package:
 
-Choose a full query/cache framework when server-state normalization, mutations across a large query graph, or its devtools and persistence ecosystem are central requirements. ApiKit's cache and offline queue are intentionally narrower.
+| Capability | ApiKit v3 | Raw `fetch` / Axios | TanStack Query + Vercel AI SDK on RN |
+| --- | --- | --- | --- |
+| Required runtime dependencies | **0** (optional `peerDependenciesMeta`) | 0–1 | Many + polyfills often needed |
+| Dual ESM + CJS + Subpath tree-shaking | **Yes** (`/ai`, `/storage`, `/offline`) | Varies | Varies |
+| Multi-turn AI Chat (`useAiChat`) + MMKV persistence | **Built-in** | Custom | Custom persistence + RN setup |
+| OpenAI Chat & Responses API, Anthropic Thinking, Gemini, Vercel, Ollama | **Built-in (`useAiStream`)** | Custom | Provider adapters |
+| 60fps Frame-Batched Streaming + Live Partial JSON (`data`) | **Built-in** | Custom | Separate parser |
+| Declarative SWR (`useQuery`) + Optimistic `useMutation` | **Built-in** | Custom | Built-in (heavy) |
+| Silent single-flight 401 refresh (REST + Uploads + Streams) | **Built-in** | Custom interceptors | Custom |
+| Offline mutation queue + `useOfflineQueue` badge hook | **Built-in** | Custom | Custom |
+| Validation | **Standard Schema v1** (Zod, Valibot, ArkType, Yup) | Manual | Manual |
+| Storage adapters | **MMKV v4 (Nitro) & v3**, AsyncStorage, Expo SecureStore | Manual | Manual |
 
-| Capability | ApiKit | Typical fetch wrapper |
-| --- | --- | --- |
-| Runtime dependencies | 0 required | Varies |
-| Minified JavaScript | <15 KB gzipped | Varies |
-| SSE / token streaming | Yes (`useAiStream`) | Usually custom code |
-| Agent tool calls | Yes (`useAgentTool`) | Usually custom code |
-| Offline mutations | Yes, opt-in queue | Usually custom code |
-| Concurrent GET de-duplication | Yes, enabled by default | Varies |
-| Silent 401 refresh | Yes, configurable | Usually custom code |
+> **AI Coding Agents (Cursor, Claude Code, Antigravity, Copilot):** ApiKit ships [`llms.txt`](llms.txt) and [`llms-full.txt`](llms-full.txt) right inside the repo and npm package for accurate, zero-hallucination code generation.
 
 ## Install
 
@@ -34,266 +38,206 @@ npm install react-native-apikit
 # or: pnpm add react-native-apikit
 ```
 
-Optional integrations are installed only when you use them:
+Optional platform adapters are declared under `peerDependenciesMeta` (`optional: true`), so they are **never** auto-installed. Install only what your app uses:
 
 ```sh
-npm install react-native-mmkv                    # fast native persistence
+npm install react-native-mmkv                    # v4 (Nitro) or v3 ultra-fast storage
 npm install @react-native-async-storage/async-storage
-npx expo install expo-secure-store                # Expo secure token storage
-npm install axios                                 # optional transport
+npx expo install expo-secure-store                # Expo encrypted token storage
+npm install axios                                 # optional Axios engine
+```
+
+### Tree-shakable subpath imports
+
+```ts
+import { useAiChat, useAiStream, useAgentTool } from 'react-native-apikit/ai';
+import { mmkvToken, mmkvStorage, createMemoryCache } from 'react-native-apikit/storage';
+import { offlineQueue, useOfflineQueue } from 'react-native-apikit/offline';
 ```
 
 ## Quick start
 
-Initialize the client once at application startup:
+Configure once at app startup (e.g. `App.tsx` or `_layout.tsx`):
 
 ```ts
-import { configureApiKit, mmkvToken } from 'react-native-apikit';
+import { AppState } from 'react-native';
+import { configureApiKit, mmkvToken, mmkvStorage } from 'react-native-apikit';
 
-configureApiKit({ baseUrl: 'https://api.example.com', tokenStorage: mmkvToken });
+configureApiKit({
+  baseUrl: 'https://api.example.com',
+  tokenStorage: mmkvToken,
+  offlineStorage: mmkvStorage,
+  retry: 2,
+  refreshToken: async () => {
+    const res = await fetch('https://api.example.com/auth/refresh', { method: 'POST' });
+    return (await res.json()).accessToken;
+  },
+  // Optional: enable SWR revalidation when the app returns to the foreground
+  subscribeFocus: onFocus => {
+    const sub = AppState.addEventListener('change', s => { if (s === 'active') onFocus(); });
+    return () => sub.remove();
+  },
+});
 ```
 
-Then request data from a component:
+---
+
+## 1. Multi-Turn AI Chat (`useAiChat`)
+
+Build a full ChatGPT / Claude / Gemini chat screen in React Native in ~20 lines — with 60fps streaming, separated thinking/reasoning tokens, automatic **MMKV persistence**, `regenerate`, `editAndResend`, and **automatic client-side tool-calling loops**:
 
 ```tsx
-import { useEffect } from 'react';
-import { ActivityIndicator, Text } from 'react-native';
-import { useApi } from 'react-native-apikit';
+import { useAiChat, mmkvStorage } from 'react-native-apikit';
 
-function Profile() {
-  const { get, data, loading, error } = useApi<User>();
-  useEffect(() => { get('/me'); }, [get]);
-  if (loading) return <ActivityIndicator />;
-  if (error) return <Text>{error.message}</Text>;
-  return <Text>{data?.name}</Text>;
+function ChatScreen() {
+  const { messages, isStreaming, send, regenerate, stop, clear, metrics } = useAiChat({
+    endpoint: '/v1/responses',        // or '/v1/chat/completions', Anthropic, Gemini, Ollama
+    preset: 'responses',              // 'openai' | 'responses' | 'anthropic' | 'gemini' | 'ollama'
+    model: 'gpt-5',
+    systemPrompt: 'You are a concise mobile assistant.',
+    persistKey: 'chat:assistant',     // auto-saves & hydrates across app restarts!
+    storage: mmkvStorage,
+    tools: {
+      // Automatically executed when the model streams a tool call, then feeds result back to LLM
+      get_weather: async ({ city }) => fetchWeather(city),
+    },
+  });
+
+  return (
+    <>
+      {messages.map(m => (
+        <View key={m.id}>
+          {m.reasoning ? <Text style={{ opacity: 0.6 }}>Thinking: {m.reasoning}</Text> : null}
+          <Text>{m.content}</Text>
+        </View>
+      ))}
+      <Button title={isStreaming ? 'Stop' : 'Ask'} onPress={() => isStreaming ? stop() : send('Plan a 3-day trip to Skardu')} />
+    </>
+  );
 }
 ```
 
-## Configuration
+## 2. 60fps AI Streaming & Live Partial JSON (`useAiStream`)
 
-`configureApiKit` configures the default singleton used by `useApi` and `apiClient`.
+`useAiStream` batches UI state updates at smooth 60fps (`throttleMs: 32`), auto-selects native `fetch` `ReadableStream` (`expo/fetch`, modern RN, Web) with automatic `XMLHttpRequest` fallback on classic RN CLI, runs `onRequest` interceptors & single-flight `401` refresh, and tracks live **TTFT**, **tokens/sec**, and provider **usage**.
 
-```ts
-import {
-  configureApiKit,
-  asyncStorageToken,
-  asyncStorage,
-} from 'react-native-apikit';
+### Streaming structured JSON (Generative UI cards)
 
-configureApiKit({
-  baseUrl: 'https://api.example.com/v1',
-  tokenStorage: asyncStorageToken,
-  offlineStorage: asyncStorage,
-  cacheNamespace: currentUser.id, // isolate cached data by account
-  offlineMaxRetries: 5,
-  timeout: 10_000,
-  retry: 2,
-  headers: { 'X-App-Version': '2.1.0' },
-  refreshToken: async () => {
-    const response = await fetch('https://api.example.com/v1/auth/refresh', { method: 'POST' });
-    return (await response.json()).accessToken;
-  },
-  onUnauthorized: () => {
-    // Clear navigation state and show the sign-in flow.
-  },
-  onRequest: request => request,
-  onResponse: response => response,
-  onError: error => error,
-});
-```
-
-When a request receives `401`, ApiKit shares a single refresh operation across concurrent requests, stores the returned token, and retries the affected request once. If refresh fails, `onTokenRefreshFailed` and then `onUnauthorized` can handle the sign-out flow.
-
-### Storage adapters
-
-| Adapter | Intended use |
-| --- | --- |
-| `mmkvToken`, `mmkvStorage` | React Native MMKV; fast native token and queue persistence |
-| `asyncStorageToken`, `asyncStorage` | React Native CLI with AsyncStorage |
-| `secureStoreToken`, `secureStore` | Expo SecureStore; use for sensitive small values |
-| Custom adapters | Any `TokenStorage` or `KeyValueStorage` implementation |
-
-Auth storage and offline-queue storage are deliberately separate. Never use a token adapter as queue storage.
-
-## REST requests
-
-`useApi<T>()` owns `loading`, `data`, and `error` for one component. Every request is cancelable and outstanding requests are aborted when the component unmounts.
+Pass `parseJson: true` or any **Standard Schema v1** / Zod / Valibot / ArkType `schema`. ApiKit incrementally repairs partial JSON (including markdown code fences) into `data` as tokens stream in, and validates the final object on completion:
 
 ```tsx
-const { post, loading, error } = useApi<Session>();
+import { useAiStream } from 'react-native-apikit';
 
-const signIn = async () => {
-  const request = post('/sessions', { email, password });
-  const { data, error } = await request.promise;
-  if (data) console.log(data.accessToken);
-  if (error) console.warn(error.message);
-};
+function RecipeGenerator() {
+  const { data, reasoning, isStreaming, metrics, stream, stop } = useAiStream<RecipeCard>();
+
+  const generate = () =>
+    stream('/v1/chat/completions', {
+      body: { model: 'gpt-4o-mini', stream: true, messages: [{ role: 'user', content: 'Return JSON recipe for Biryani' }] },
+      schema: RecipeCardSchema, // Standard Schema v1 (Zod, Valibot, ArkType)
+    });
+
+  return (
+    <>
+      {data?.title && <Text>{data.title}</Text>}
+      {data?.steps?.map((step, i) => <Text key={i}>{step}</Text>)}
+      {metrics.ttftMs !== null && <Text>{metrics.ttftMs}ms TTFT · {metrics.tokensPerSecond} tok/s</Text>}
+    </>
+  );
+}
 ```
 
-Use `apiClient` outside React, for services and state stores:
+**Wire protocols parsed automatically:** OpenAI Chat Completions, OpenAI Responses API, Anthropic Messages (+ Extended Thinking), Google Gemini SSE (+ `thought` parts & `usageMetadata`), Vercel AI SDK UI & Data Stream (`0:"..."`, `g:"..."`), Ollama NDJSON (`mode: 'ndjson'`), and plain text (`mode: 'text'`). For service-layer streaming outside React, use `executeAiStream(url, config)`.
 
-```ts
-import { apiClient } from 'react-native-apikit';
+## 3. Declarative SWR Queries (`useQuery`) & Optimistic Mutations (`useMutation`)
 
-const { data, error } = await apiClient.get<User>('/users/42', {
-  params: { include: 'teams' },
-  schema: UserSchema,
-});
-```
-
-Use `createApiClient` when services need distinct configuration:
-
-```ts
-import { createApiClient } from 'react-native-apikit';
-
-export const billingClient = createApiClient({
-  baseUrl: 'https://billing.example.com',
-  timeout: 15_000,
-});
-```
-
-## Infinite pagination
-
-`usePaginatedApi` supports page/offset and cursor APIs. It exposes `data`, `loadMore`, `hasMore`, `isLoading`, `isLoadingMore`, `isRefreshing`, `refresh`, and `error`.
-
-### Offset or page API
+Instant cached renders, background revalidation, tag-based invalidation, `prefetchQuery`, `keepPreviousData`, and zero-boilerplate optimistic rollback:
 
 ```tsx
-const products = usePaginatedApi<Product>('/products', {
-  mode: 'offset',
-  pageSize: 20,
-  pageParamName: 'page',
-  pageSizeParamName: 'limit',
-  params: { category: 'shoes' },
-  getPage: response => ({
-    items: response.items,
-    hasMore: response.page < response.totalPages,
-  }),
-});
+import { useQuery, useMutation, setQueryData, prefetchQuery } from 'react-native-apikit';
 
-<FlatList
-  data={products.data}
-  onEndReached={products.loadMore}
-  refreshing={products.isRefreshing}
-  onRefresh={products.refresh}
-  ListFooterComponent={products.isLoadingMore ? <ActivityIndicator /> : null}
-/>
+function PostsScreen() {
+  const { data, isLoading, isValidating, refetch } = useQuery<Post[]>('/posts', {
+    tags: ['posts'],
+    staleTime: 30_000,
+    schema: PostListSchema, // validated on 2xx only
+  });
+
+  const createPost = useMutation<Post, { title: string }>(
+    { url: '/posts', method: 'POST', config: { offlineQueue: true } },
+    {
+      invalidateTags: ['posts'],
+      onMutate: vars =>
+        setQueryData<Post[]>('/posts', prev => [{ id: 'temp', title: vars.title }, ...(prev || [])]),
+      onError: (_err, _vars, previous) => {
+        if (previous) setQueryData('/posts', previous); // automatic rollback
+      },
+    },
+  );
+
+  // Warm cache on press-in before navigating to detail screen
+  const onPressIn = (id: string) => void prefetchQuery(`/posts/${id}`, { staleTime: 60_000 });
+}
 ```
 
-### Cursor API
+## 4. Imperative REST (`useApi`, `apiClient`, `createApiClient`) & Infinite Lists (`usePaginatedApi`)
 
-```ts
+`useApi<T>()` exposes referentially stable `get`, `post`, `put`, `patch`, `del`, `reset` methods (safe in `useEffect` deps & React 18/19 Strict Mode) with automatic unmount cancellation:
+
+```tsx
+const { get, data, loading, error } = useApi<User>();
+useEffect(() => { get('/me'); }, [get]);
+```
+
+Outside React, use `apiClient` or isolated `createApiClient({ baseUrl, timeout, ... })` (which also exposes a scoped `client.useApi()`). Identical concurrent GET requests are automatically deduplicated.
+
+For infinite FlatLists (offset or cursor):
+
+```tsx
 const feed = usePaginatedApi<Post>('/feed', {
   mode: 'cursor',
   pageSize: 25,
   cursorParamName: 'after',
-  getPage: response => ({
-    items: response.data,
-    nextCursor: response.pageInfo.endCursor,
-    hasMore: response.pageInfo.hasNextPage,
-  }),
+  getPage: res => ({ items: res.data, nextCursor: res.pageInfo.endCursor, hasMore: res.pageInfo.hasNextPage }),
 });
 ```
 
-ApiKit recognizes `items`, `data`, or `results` by default. Prefer `getPage` for a stable, explicit contract with your API.
+## 5. Agent Tools (`useAgentTool` & `executeAgentTool`)
 
-## AI streaming
-
-`useAiStream` streams SSE or text responses into state, handles fragmented events, estimates token count, and can stop an in-flight stream.
+Strict function-tool formatting, multi-provider extraction (OpenAI Chat & Responses API, Anthropic `tool_use`, Gemini `functionCall`), Standard Schema validation, structured self-correction retries, header + body token telemetry, optional `onExecute` handler, and `cancel()`:
 
 ```tsx
-const { text, isStreaming, tokenCount, stream, stop, error } = useAiStream();
+const weather = useAgentTool({
+  endpoint: '/agent/tools',
+  name: 'get_weather',
+  description: 'Returns the current weather for a city.',
+  schema: WeatherArgsSchema,
+  maxCorrectionAttempts: 1,
+  onExecute: async args => fetchWeather(args.city, args.units),
+});
 
-async function ask(prompt: string) {
-  await stream('/chat/completions', {
-    method: 'POST',
-    body: {
-      model: 'gpt-4o-mini',
-      stream: true,
-      messages: [{ role: 'user', content: prompt }],
-    },
-    mode: 'openai',
-  });
-}
+const result = await weather.execute({ message: 'Weather in Karachi?' });
+// result.data (validated args), result.output (onExecute return), result.telemetry (tokens + latencyMs)
 ```
 
-`mode: 'openai'` understands OpenAI-compatible delta events as well as common Anthropic, Gemini, and `{ text }` / `{ content }` SSE payloads. Use `mode: 'text'` for plain chunked text. `tokenCount` is an estimate (roughly four characters per token), not provider billing data.
+## 6. Offline Mutations & Reactive Queue Hook (`useOfflineQueue`)
 
-## Agent tools and function calling
-
-`useAgentTool` sends a normalized strict function-tool definition to your agent endpoint, validates the returned tool arguments, and makes one correction request by default when the model returns malformed JSON or arguments that fail validation. It is provider-neutral: your endpoint may adapt the normalized payload to OpenAI, Anthropic, Gemini, or an internal agent runtime.
+Queued non-GET mutations persist via `offlineStorage` (MMKV/AsyncStorage), deduplicate by `idempotencyKey`, preserve transient `5xx`/`429`/timeout errors during sync up to `offlineMaxRetries`, and drive reactive UI indicators:
 
 ```tsx
-import { useAgentTool } from 'react-native-apikit';
-import { z } from 'zod';
+import { useOfflineQueue, offlineQueue, apiClient } from 'react-native-apikit';
 
-const WeatherArgs = z.object({
-  city: z.string().min(1),
-  units: z.enum(['celsius', 'fahrenheit']).default('celsius'),
-});
-
-function WeatherTool() {
-  const weather = useAgentTool({
-    endpoint: '/agent/tools',
-    name: 'get_weather',
-    description: 'Returns the current weather for a city.',
-    schema: {
-      safeParse: WeatherArgs.safeParse,
-      // Zod v4 or a schema adapter can supply this for the agent definition.
-      jsonSchema: {
-        type: 'object',
-        properties: { city: { type: 'string' }, units: { enum: ['celsius', 'fahrenheit'] } },
-        required: ['city'],
-        additionalProperties: false,
-      },
-    },
-    maxCorrectionAttempts: 1,
-  });
-
-  const run = async () => {
-    const result = await weather.execute({ message: 'What is the weather in Karachi?' });
-    if (result.data) callWeatherService(result.data);
-    console.log(result.telemetry.totalTokens, result.telemetry.requestId);
-  };
+function OfflineBanner() {
+  const { pendingCount, isSyncing, sync } = useOfflineQueue();
+  if (pendingCount === 0) return null;
+  return <Button title={`Sync ${pendingCount} offline changes`} disabled={isSyncing} onPress={() => sync()} />;
 }
+
+// Auto-sync when connectivity returns (NetInfo remains optional)
+offlineQueue.startAutoSync(apiClient, onOnline => NetInfo.addEventListener(s => s.isConnected && onOnline()));
 ```
 
-For service-layer code, use `executeAgentTool(options, input)`. `telemetry` reads standard provider usage/request headers when exposed by the backend. It is not a substitute for provider-side billing records. Tool calls are validated locally; always authorize and validate the eventual side effect on your server.
-
-## Offline mutations
-
-ApiKit queues failed non-GET requests only when the error is recognized as a network failure and that request explicitly opts in. Queue entries are FIFO and persist when `offlineStorage` is configured. Supply an idempotency key for mutations that may be replayed safely; duplicate queued keys are coalesced.
-
-```ts
-import { apiClient, offlineQueue, mmkvStorage } from 'react-native-apikit';
-
-configureApiKit({
-  baseUrl: 'https://api.example.com',
-  offlineStorage: mmkvStorage,
-});
-
-await apiClient.post('/posts/42/likes', {}, {
-  offlineQueue: true,
-  idempotencyKey: `like:${currentUser.id}:42`,
-  retryUnsafe: true,
-});
-
-// Run sync when your connectivity layer reports that the device is online.
-await offlineQueue.sync(apiClient);
-```
-
-To automatically sync after connectivity restores, connect the queue to your app's connectivity provider. This keeps NetInfo optional and ApiKit at zero required runtime dependencies:
-
-```ts
-offlineQueue.startAutoSync(apiClient, onOnline => {
-  const unsubscribe = connectivity.subscribe(state => {
-    if (state.isConnected) onOnline();
-  });
-  return unsubscribe;
-});
-```
-
-## Uploads
+## 7. File Uploads with Progress & 401 Refresh
 
 ```ts
 const form = new FormData();
@@ -304,52 +248,28 @@ const { data, error } = await apiClient.upload('/me/avatar', form, {
 });
 ```
 
-## API reference
+## API Reference Summary
 
-| Export | Purpose |
-| --- | --- |
-| `configureApiKit(config)` | Configure the default client, engine, auth, retries, cache, and interceptors |
-| `apiClient` / `createApiClient(config)` | Promise-based API clients for non-React code or isolated services |
-| `useApi<T>()` | Component-scoped REST request state and cancellation |
-| `usePaginatedApi<T>(url, options)` | Offset/page or cursor infinite-list state |
-| `useAiStream()` | SSE and chunked-text state for LLM or streaming endpoints |
-| `useAgentTool(options)` / `executeAgentTool` | Strict function-call formatting, validation, correction feedback, and telemetry |
-| `offlineQueue` | Inspect, synchronize, clear, and auto-sync queued mutations |
-| `uploadFile` / `apiClient.upload` | XMLHttpRequest uploads with progress callbacks |
-| `fetchEngine`, `axiosEngine` | Native default and optional Axios transports |
-| `mmkvToken`, `asyncStorageToken`, `secureStoreToken` | Token storage adapters |
-| `mmkvStorage`, `asyncStorage`, `secureStore` | Key/value storage adapters |
-
-### `ApiKitConfig`
-
-| Option | Description |
-| --- | --- |
-| `baseUrl` | Prefix for relative URLs |
-| `engine` | `'fetch'`, `'axios'`, or an `ApiEngine` |
-| `tokenStorage` | Bearer-token adapter |
-| `offlineStorage` | Persistent `KeyValueStorage` for offline mutations |
-| `refreshToken` | Returns a new access token after a 401 |
-| `retry`, `retryAfter429`, `maxRetryDelay` | Retry and rate-limit policy |
-| `timeout`, `headers` | Default transport options |
-| `onRequest`, `onResponse`, `onError` | Global interceptors |
-| `cache` | Optional GET cache adapter |
-| `cacheNamespace` | Per-user/account cache key prefix |
-| `offlineMaxRetries` | Upper limit for replaying an offline mutation |
+| Export | Subpath | Purpose |
+| --- | --- | --- |
+| `configureApiKit`, `apiClient`, `createApiClient` | `.` | Global & isolated HTTP clients with 401 refresh, dedupe, retries, interceptors |
+| `useQuery`, `prefetchQuery`, `invalidateQueries`, `setQueryData`, `getQueryData` | `.` | Declarative SWR caching, focus/reconnect revalidation, optimistic updates |
+| `useMutation` | `.` | Optimistic mutations with rollback & automatic tag invalidation |
+| `useApi`, `usePaginatedApi` | `.` | Imperative component REST state & cursor/offset infinite pagination |
+| `useAiChat`, `buildChatRequestBody` | `.` & `./ai` | Multi-turn AI chat with presets, persistence, regenerate, edit, and tool loops |
+| `useAiStream`, `executeAiStream`, `parsePartialJson`, `parseAiStreamLine` | `.` & `./ai` | 60fps LLM/reasoning streaming, live partial JSON, TTFT/tok-per-sec telemetry |
+| `useAgentTool`, `executeAgentTool` | `.` & `./ai` | Multi-provider tool calling, Standard Schema validation, self-correction, `onExecute` |
+| `offlineQueue`, `useOfflineQueue` | `.` & `./offline` | Persistent FIFO offline mutation queue & reactive status hook |
+| `mmkvToken`, `mmkvStorage`, `asyncStorage*`, `secureStore*`, `createMemoryCache` | `.` & `./storage` | MMKV v4/v3, AsyncStorage, SecureStore, and bounded O(1) LRU cache |
+| `uploadFile`, `fetchEngine`, `axiosEngine`, `validateSchema` | `.` | Uploads, transports, and Standard Schema v1 validation |
 
 ## Compatibility
 
-- React `>=17`
-- React Native `>=0.64`
-- Expo and React Native CLI
-- Android, iOS, and fetch-capable web targets
-
-## Reliability notes
-
-- ApiKit retries GET, PUT, and DELETE requests by default. POST and PATCH are retried only when both `retryUnsafe` and an `idempotencyKey` are supplied.
-- The default cache is application-defined. Use a per-account `cacheNamespace` and clear cache/queue data during sign-out.
-- Native background execution, resumable transfers, and network-status detection require an app-provided native integration; they are intentionally not claimed as dependency-free capabilities.
-- Run `npm test` for the bundled regression suite. It compiles the package first and verifies timeout composition, offline idempotency de-duplication, and retry utilities.
+- React `>=17` (React 18 & 19 Strict Mode verified)
+- React Native `>=0.64` (New Architecture / Fabric / TurboModules / Hermes ready — pure JS/TS)
+- Expo (`expo/fetch` & Expo Go compatible) and React Native CLI
+- Android, iOS, Web, and Node (dual ESM + CJS)
 
 ## License
 
-MIT © [SamadK01](https://github.com/SamadK01)
+MIT © [SamadK01](https://github.com/SamadK01) — see [LICENSE](LICENSE).

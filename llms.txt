@@ -1,46 +1,33 @@
 # react-native-apikit
 
-React Native and Expo API toolkit. v2.2.0. Native `fetch` is the default engine. The package has zero required runtime dependencies; Axios and storage integrations are optional.
+Zero-dependency, AI-native API, SWR & LLM streaming toolkit for React Native and Expo. v3.0.0. Dual ESM + CJS (`"sideEffects": false`). Subpath entries: `react-native-apikit`, `react-native-apikit/ai`, `react-native-apikit/storage`, `react-native-apikit/offline`. Optional peers (`react-native-mmkv`, `expo-secure-store`, `@react-native-async-storage/async-storage`, `axios`) use `peerDependenciesMeta` (`optional: true`) and are never auto-installed.
+
+See `llms-full.txt` for complete copy-paste examples and types.
 
 ## Setup
 
 ```ts
-import { configureApiKit, useApi, apiClient } from 'react-native-apikit';
-configureApiKit({ baseUrl: 'https://api.example.com', timeout: 10_000, retry: 2 });
+import { configureApiKit, mmkvToken, mmkvStorage } from 'react-native-apikit';
+configureApiKit({ baseUrl: 'https://api.example.com', tokenStorage: mmkvToken, offlineStorage: mmkvStorage, retry: 2 });
 ```
 
-`useApi<T>(): { get, post, put, patch, del, data, loading, error, reset }`
+## Core Hooks & Clients
 
-```tsx
-const { get, data, loading, error } = useApi<User>();
-useEffect(() => { get('/me'); }, [get]);
-```
+- `useQuery<T>(url, { params, enabled, staleTime, cacheTime, tags, initialData, keepPreviousData, refetchInterval, schema, client })` -> `{ data, error, isLoading, isValidating, isStale, updatedAt, refetch, mutateData }`. Helpers: `prefetchQuery`, `invalidateQueries`, `setQueryData`, `getQueryData`.
+- `useMutation<TData, TVars>(fnOrEndpointConfig, { invalidateTags, onMutate, onSuccess, onError, onSettled })` -> `{ mutate, mutateAsync, data, error, isPending, loading, isSuccess, isError, reset }`.
+- `useApi<T>()` -> `{ get, post, put, patch, del, data, loading, error, reset }` (referentially stable methods, unmount abort, React 18/19 Strict Mode safe).
+- `usePaginatedApi<T>(url, { mode: 'offset' | 'cursor', pageSize, params, getPage })` -> `{ data, loadMore, hasMore, isLoading, isLoadingMore, isRefreshing, refresh, reset }`.
+- `apiClient` & `createApiClient(config)`: `get`, `post`, `put`, `patch`, `del`, `request`, `upload` (with `onUploadProgress`, interceptors, 401 refresh). Concurrent GETs deduplicate by default.
+- Validation supports **Standard Schema v1** (`~standard`: Zod v3/v4, Valibot, ArkType) plus `safeParse`/`parse` on `2xx` responses only.
 
-`apiClient.get<T>(url, config)`, `post<T>(url, data, config)`, `put`, `patch`, `del`, and `request` return `{ data, error, status, raw }`.
+## AI Primitives (`react-native-apikit/ai`)
 
-Identical concurrent GETs are shared by default. `dedupe: false` disables this per request; global `dedupe: false` disables it in `configureApiKit`. An aborted subscriber receives `{ error: { message: 'Request cancelled' } }` without cancelling other callers. The transport is aborted only after all subscribers cancel.
+- `useAiChat({ endpoint, preset, model, systemPrompt, persistKey, storage, tools, maxToolRounds, schema, fetch })` -> `{ messages, isStreaming, error, streamingText, streamingReasoning, usage, metrics, send, regenerate, editAndResend, stop, clear, setMessages }`. Presets: `'openai' | 'responses' | 'anthropic' | 'gemini' | 'ollama' | 'custom'`.
+- `useAiStream<T>()` / `executeAiStream(url, config)` -> `{ text, reasoning, data, toolCalls, isStreaming, error, tokenCount, usage, metrics, stream, stop, reset }`. Parses OpenAI Chat & Responses API, Anthropic Thinking, Gemini SSE, Vercel AI Stream, Ollama NDJSON, plain text; uses native `fetch` `ReadableStream` (`expo/fetch`/Web) with auto XHR fallback on classic RN CLI; 60fps batching (`throttleMs`); live partial JSON (`parseJson`/`schema`); silent 401 refresh.
+- `useAgentTool` / `executeAgentTool`: multi-provider tool extraction, Standard Schema validation, structured self-correction, header + body telemetry, optional `onExecute` handler (`output`), and `cancel()`.
 
-## Pagination
+## Storage & Offline (`react-native-apikit/storage`, `react-native-apikit/offline`)
 
-`usePaginatedApi<T>(url, { mode: 'offset' | 'cursor', pageSize, params, getPage })` returns `{ data, loadMore, hasMore, isLoading, isLoadingMore, isRefreshing, refresh, reset }`.
-
-## AI streaming and agent tools
-
-`useAiStream(): { text, isStreaming, tokenCount, stream, stop, reset }`
-
-```tsx
-const { text, stream, stop } = useAiStream();
-await stream('/chat/completions', { body: { model: 'gpt-4o-mini', stream: true, messages }, mode: 'openai' });
-```
-
-`useAgentTool<T>(options)` and `executeAgentTool(options, input)` send a strict function-tool definition, validate returned JSON arguments through `safeParse` or `parse`, and send one correction payload by default for malformed or invalid arguments. `options` requires `{ endpoint, name, description, schema }`; schema may provide `jsonSchema` or `toJSONSchema`. Results include `{ data, error, telemetry, attempts, raw }`.
-
-## Authentication, retries, and offline mutations
-
-Configure `tokenStorage`, `refreshToken`, `onTokenRefreshFailed`, and `onUnauthorized`. A 401 shares one refresh promise per configured client, stores the returned token, and retries the original request once. Failed refresh invokes the configured callbacks.
-
-GET, PUT, and DELETE may retry transient failures. POST/PATCH only retry when both `retryUnsafe: true` and `idempotencyKey` are supplied.
-
-Use `offlineStorage` plus `{ offlineQueue: true, idempotencyKey }` on non-GET mutations. `offlineQueue.sync(apiClient)` replays FIFO mutations. `offlineQueue.startAutoSync(apiClient, subscribe)` connects an app-provided network listener without adding a mandatory NetInfo dependency.
-
-Expo: use `secureStoreToken` after installing `expo-secure-store`. React Native CLI: use `asyncStorageToken` or `mmkvToken` after installing the matching optional package.
+- `mmkvToken` / `mmkvStorage` support both `react-native-mmkv` v4 (Nitro `createMMKV`/`.remove`) and v3 (`new MMKV`/`.delete`).
+- `memoryCache` / `createMemoryCache(maxEntries)` provide bounded O(1) LRU TTL cache.
+- `offlineQueue` + `useOfflineQueue()` -> `{ pending, pendingCount, isSyncing, lastResults, sync, remove, clear }`.

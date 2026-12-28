@@ -73,3 +73,26 @@ test('aborts the shared transport after every subscriber cancels', async () => {
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(aborted, true);
 });
+
+test('does not share in-flight GETs across skipToken differences', async () => {
+  const firstPending = deferred();
+  const secondPending = deferred();
+  let calls = 0;
+  const client = createApiClient({
+    baseUrl: 'https://api.test',
+    engine: {
+      request: async () => {
+        calls += 1;
+        return calls === 1 ? firstPending.promise : secondPending.promise;
+      },
+    },
+  });
+
+  const authed = client.get('/me');
+  const anon = client.get('/me', { skipToken: true });
+  assert.equal(calls, 2);
+  firstPending.resolve({ data: { role: 'user' }, status: 200, headers: {}, raw: null });
+  secondPending.resolve({ data: { role: 'guest' }, status: 200, headers: {}, raw: null });
+  assert.deepEqual((await authed).data, { role: 'user' });
+  assert.deepEqual((await anon).data, { role: 'guest' });
+});

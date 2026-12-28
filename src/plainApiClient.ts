@@ -4,6 +4,7 @@ import { apiLogger } from './utils/logger';
 import { parseRetryAfter, calculateBackoffWithJitter } from './utils/rateLimit';
 import { uploadFile } from './utils/uploader';
 import { offlineQueue } from './offline/offlineQueue';
+import { validateSchema } from './utils/schema';
 
 const tokenRefreshPromises = new WeakMap<ApiKitConfig, Promise<string | null>>();
 type RequestResult<T> = { data: T | null; error: ApiError | null; status?: number; raw?: any };
@@ -20,11 +21,82 @@ function configId(config: ApiKitConfig): number {
 
 function stableEntries(value: Record<string, any> | undefined): string {
   return Object.entries(value || {})
-    .filter(([, item]) => item !== undefined)
+    .filter(([, item]) => item !== undefined && item !== null)
     .map(([key, item]) => [key.toLowerCase(), String(item)] as const)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, item]) => `${encodeURIComponent(key)}=${encodeURIComponent(item)}`)
     .join('&');
+}
+
+function resolveUrl(url: string, baseUrl?: string, params?: Record<string, any>): string {
+  const fullUrl = url.startsWith('http://') || url.startsWith('https://')
+    ? url
+    : `${baseUrl || ''}${url}`;
+
+  if (!params) return fullUrl;
+  const queryParts: string[] = [];
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) {
+      queryParts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+    }
+  });
+  if (queryParts.length === 0) return fullUrl;
+  return `${fullUrl}${fullUrl.includes('?') ? '&' : '?'}${queryParts.join('&')}`;
+}
+
+function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    const err: any = new Error('Request cancelled');
+    err.name = 'AbortError';
+    return Promise.reject(err);
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      const err: any = new Error('Request cancelled');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Coordinates a single in-flight 401 token refresh per ApiKitConfig instance.
+ * Persists the returned token when `tokenStorage` is configured and invokes
+ * `onTokenRefreshFailed` if refresh returns null/empty or throws.
+ */
+export async function refreshAuthToken(apiConfig: ApiKitConfig): Promise<string | null> {
+  if (!apiConfig.refreshToken) return null;
+
+  let refreshPromise = tokenRefreshPromises.get(apiConfig);
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const newToken = await apiConfig.refreshToken!();
+        if (newToken) {
+          if (apiConfig.tokenStorage) {
+            await apiConfig.tokenStorage.setToken(newToken);
+          }
+          return newToken;
+        }
+        apiConfig.onTokenRefreshFailed?.();
+        return null;
+      } catch {
+        apiConfig.onTokenRefreshFailed?.();
+        return null;
+      } finally {
+        tokenRefreshPromises.delete(apiConfig);
+      }
+    })();
+    tokenRefreshPromises.set(apiConfig, refreshPromise);
+  }
+
+  return refreshPromise;
 }
 
 function readDedupeKey(
@@ -39,7 +111,12 @@ function readDedupeKey(
   const apiConfig = customConfig || getApiKitConfig();
   if (String(request.method || 'GET').toUpperCase() !== 'GET' || request.dedupe === false || apiConfig.dedupe === false || !request.url) return null;
   const absoluteUrl = request.url.startsWith('http://') || request.url.startsWith('https://') ? request.url : `${apiConfig.baseUrl || ''}${request.url}`;
-  return { key: `${configId(apiConfig)}|${absoluteUrl}|${stableEntries(request.params)}|${stableEntries({ ...apiConfig.headers, ...request.headers })}`, signal: request.signal };
+  const namespace = apiConfig.cacheNamespace || '';
+  const skipAuthFlag = request.skipToken ? '1' : '0';
+  return {
+    key: `${configId(apiConfig)}|${namespace}|${skipAuthFlag}|${absoluteUrl}|${stableEntries(request.params)}|${stableEntries({ ...apiConfig.headers, ...request.headers })}`,
+    signal: request.signal,
+  };
 }
 
 function cancelledResult(): RequestResult<any> { return { data: null, error: { message: 'Request cancelled', isNetworkError: false } }; }
@@ -66,13 +143,13 @@ function subscribeToRead<T>(entry: InFlight, signal?: AbortSignal): Promise<Requ
   });
 }
 
-function cacheKeyFor(url: string, params: Record<string, any> | undefined, namespace?: string): string {
+function cacheKeyFor(fullUrl: string, params: Record<string, any> | undefined, namespace?: string): string {
   const query = Object.entries(params || {})
     .filter(([, value]) => value !== undefined && value !== null)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
     .join('&');
-  return `${namespace || 'public'}:${url}${query ? `?${query}` : ''}`;
+  return `${namespace || 'public'}:${fullUrl}${query ? (fullUrl.includes('?') ? '&' : '?') + query : ''}`;
 }
 
 function canRetry(method: string, config: Partial<ApiRequestConfig>): boolean {
@@ -86,7 +163,7 @@ async function executeRequestInternal<T = any>(
   config?: Partial<ApiRequestConfig>,
   customConfig?: ApiKitConfig,
   customEngine?: ApiEngine
-): Promise<{ data: T | null; error: ApiError | null; status?: number; raw?: any }> {
+): Promise<RequestResult<T>> {
   let method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'GET';
   let url = '';
   let finalConfig: Partial<ApiRequestConfig> = {};
@@ -116,19 +193,24 @@ async function executeRequestInternal<T = any>(
     return { data: null, error: { message: 'ApiKit: baseUrl not configured. Please call configureApiKit first.' } };
   }
 
-  const maxRetries = typeof finalConfig.retry === 'number' 
-    ? finalConfig.retry 
+  const maxRetries = typeof finalConfig.retry === 'number'
+    ? finalConfig.retry
     : typeof apiConfig.retry === 'number' ? apiConfig.retry : 0;
 
   let attempt = 0;
   let lastError: ApiError | null = null;
   let hasRefreshedToken = false;
+  let refreshedTokenOverride: string | null = null;
+
+  const baseFullUrl = url.startsWith('http://') || url.startsWith('https://')
+    ? url
+    : `${apiConfig.baseUrl || ''}${url}`;
 
   // --- Caching logic (GET only) ---
   const isGet = method === 'GET';
   let cacheKey = '';
   if (isGet && apiConfig.cache && !finalConfig.skipCache) {
-    cacheKey = cacheKeyFor(url, finalConfig.params, apiConfig.cacheNamespace);
+    cacheKey = cacheKeyFor(baseFullUrl, finalConfig.params, apiConfig.cacheNamespace);
     const cached = await apiConfig.cache.get<{ data: T; status: number; raw?: any }>(cacheKey);
     if (cached) {
       return { data: cached.data, error: null, status: cached.status, raw: cached.raw };
@@ -139,9 +221,9 @@ async function executeRequestInternal<T = any>(
 
   while (attempt <= maxRetries) {
     try {
-      // 1. Get token if storage is configured
-      let token: string | null = null;
-      if (apiConfig.tokenStorage && !finalConfig.skipToken) {
+      // 1. Get token if storage is configured (or use freshly refreshed token)
+      let token: string | null = refreshedTokenOverride;
+      if (!token && apiConfig.tokenStorage && !finalConfig.skipToken) {
         try {
           token = await apiConfig.tokenStorage.getToken();
         } catch {
@@ -159,28 +241,15 @@ async function executeRequestInternal<T = any>(
         headers['Content-Type'] = 'application/json';
       }
 
-      if (token) {
+      if (token && !finalConfig.skipToken) {
         headers.Authorization = `Bearer ${token}`;
       }
-      if (finalConfig.idempotencyKey && !headers['Idempotency-Key']) headers['Idempotency-Key'] = finalConfig.idempotencyKey;
+      if (finalConfig.idempotencyKey && !headers['Idempotency-Key']) {
+        headers['Idempotency-Key'] = finalConfig.idempotencyKey;
+      }
 
       // 3. Build full URL
-      const fullUrl = url.startsWith('http://') || url.startsWith('https://') 
-        ? url 
-        : `${apiConfig.baseUrl}${url}`;
-
-      let finalUrl = fullUrl;
-      if (finalConfig.params) {
-        const queryParts: string[] = [];
-        Object.entries(finalConfig.params).forEach(([k, v]) => {
-          if (v !== undefined && v !== null) {
-            queryParts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
-          }
-        });
-        if (queryParts.length > 0) {
-          finalUrl += (fullUrl.includes('?') ? '&' : '?') + queryParts.join('&');
-        }
-      }
+      const finalUrl = resolveUrl(url, apiConfig.baseUrl, finalConfig.params);
 
       // 4. Prepare request config
       const requestConfig: ApiRequestConfig = {
@@ -198,7 +267,7 @@ async function executeRequestInternal<T = any>(
         interceptedRequestConfig = await apiConfig.onRequest(requestConfig);
       }
 
-      apiLogger.logRequest(method, finalUrl, interceptedRequestConfig.headers, interceptedRequestConfig.data);
+      apiLogger.logRequest(method, interceptedRequestConfig.url, interceptedRequestConfig.headers, interceptedRequestConfig.data);
 
       // 5. Make request
       const response: ApiResponse<T> = await engine.request<T>(interceptedRequestConfig);
@@ -213,23 +282,10 @@ async function executeRequestInternal<T = any>(
       if (interceptedResponse.status === 401) {
         if (apiConfig.refreshToken && !hasRefreshedToken) {
           hasRefreshedToken = true;
-          try {
-            let refreshPromise = tokenRefreshPromises.get(apiConfig);
-            if (!refreshPromise) {
-              refreshPromise = apiConfig.refreshToken();
-              tokenRefreshPromises.set(apiConfig, refreshPromise);
-            }
-            const newToken = await refreshPromise;
-            tokenRefreshPromises.delete(apiConfig);
-
-            if (newToken && apiConfig.tokenStorage) {
-              await apiConfig.tokenStorage.setToken(newToken);
-              // Retry with new token
-              continue;
-            }
-          } catch (refreshErr) {
-            tokenRefreshPromises.delete(apiConfig);
-            apiConfig.onTokenRefreshFailed?.();
+          const newToken = await refreshAuthToken(apiConfig);
+          if (newToken) {
+            refreshedTokenOverride = newToken;
+            continue;
           }
         }
 
@@ -240,9 +296,9 @@ async function executeRequestInternal<T = any>(
 
       // 7. Handle 429 Rate Limiting
       if (interceptedResponse.status === 429 && (apiConfig.retryAfter429 !== false || finalConfig.retryAfter429)) {
-        const delayMs = parseRetryAfter(interceptedResponse.headers) || calculateBackoffWithJitter(attempt);
+        const delayMs = parseRetryAfter(interceptedResponse.headers) || calculateBackoffWithJitter(attempt, 300, apiConfig.maxRetryDelay || 10000);
         if (attempt < maxRetries && canRetry(method, finalConfig)) {
-          await new Promise(res => setTimeout(res, delayMs));
+          await waitWithSignal(delayMs, finalConfig.signal);
           attempt++;
           continue;
         }
@@ -250,58 +306,45 @@ async function executeRequestInternal<T = any>(
 
       // Retry transient server failures only when replaying the method is safe.
       if ((interceptedResponse.status === 408 || interceptedResponse.status === 425 || interceptedResponse.status >= 500) && attempt < maxRetries && canRetry(method, finalConfig)) {
-        await new Promise(res => setTimeout(res, calculateBackoffWithJitter(attempt, 300, apiConfig.maxRetryDelay || 10000)));
+        await waitWithSignal(calculateBackoffWithJitter(attempt, 300, apiConfig.maxRetryDelay || 10000), finalConfig.signal);
         attempt++;
         continue;
       }
 
-      // 8. Runtime Schema Validation (Zod, Yup, etc.)
+      const isSuccess = interceptedResponse.status >= 200 && interceptedResponse.status < 300;
       let finalData = interceptedResponse.data;
-      if (finalConfig.schema) {
-        if (typeof finalConfig.schema.safeParse === 'function') {
-          const parseResult = finalConfig.schema.safeParse(finalData);
-          if (!parseResult.success) {
-            return {
-              data: null,
-              error: {
-                message: 'ApiKit: Response schema validation failed',
-                status: interceptedResponse.status,
-                details: parseResult.error,
-              },
-              status: interceptedResponse.status,
-              raw: interceptedResponse.raw,
-            };
-          }
-          finalData = parseResult.data;
-        } else if (typeof finalConfig.schema.parse === 'function') {
-          try {
-            finalData = finalConfig.schema.parse(finalData);
-          } catch (valErr: any) {
-            return {
-              data: null,
-              error: {
-                message: 'ApiKit: Response schema validation failed',
-                status: interceptedResponse.status,
-                details: valErr,
-              },
-              status: interceptedResponse.status,
-              raw: interceptedResponse.raw,
-            };
-          }
+
+      // 8. Runtime Schema Validation (Standard Schema v1, Zod, Yup, Valibot, ArkType) — ONLY on 2xx responses!
+      if (isSuccess && finalConfig.schema) {
+        const validation = await validateSchema<T>(finalConfig.schema, finalData);
+        if (!validation.success) {
+          let validationError: ApiError = {
+            message: 'ApiKit: Response schema validation failed',
+            status: interceptedResponse.status,
+            details: validation.error,
+          };
+          if (apiConfig.onError) validationError = await apiConfig.onError(validationError);
+          return {
+            data: null,
+            error: validationError,
+            status: interceptedResponse.status,
+            raw: interceptedResponse.raw,
+          };
         }
+        finalData = validation.data as T;
       }
 
       // 9. After successful GET, store in cache
-      if (isGet && apiConfig.cache && finalData !== undefined && interceptedResponse.status >= 200 && interceptedResponse.status < 300) {
+      if (isGet && apiConfig.cache && finalData !== undefined && isSuccess) {
         const ttl = finalConfig.cacheTtlMs ?? 60000;
         await apiConfig.cache.set(cacheKey, { data: finalData, status: interceptedResponse.status, raw: interceptedResponse.raw }, ttl);
       }
-      if (!isGet && apiConfig.cache && interceptedResponse.status >= 200 && interceptedResponse.status < 300) {
+      if (!isGet && apiConfig.cache && isSuccess) {
         await apiConfig.cache.clear?.();
       }
 
       const duration = Date.now() - startTime;
-      apiLogger.logResponse(method, finalUrl, interceptedResponse.status, duration, finalData);
+      apiLogger.logResponse(method, interceptedRequestConfig.url, interceptedResponse.status, duration, finalData);
 
       let responseError: ApiError | null = interceptedResponse.status >= 400 ? {
         message: `Request failed with status ${interceptedResponse.status}`,
@@ -309,6 +352,7 @@ async function executeRequestInternal<T = any>(
         details: finalData,
         isUnauthorized: interceptedResponse.status === 401,
         isRateLimited: interceptedResponse.status === 429,
+        retryAfterMs: interceptedResponse.status === 429 ? (parseRetryAfter(interceptedResponse.headers) ?? undefined) : undefined,
       } : null;
       if (responseError && apiConfig.onError) responseError = await apiConfig.onError(responseError);
       return {
@@ -319,19 +363,19 @@ async function executeRequestInternal<T = any>(
       };
     } catch (error: any) {
       let apiError: ApiError;
-      if (error.name === 'AbortError' || error.message?.includes('aborted')) {
+      if (error?.name === 'AbortError' || error?.message?.includes('aborted') || error?.message === 'Request cancelled') {
         apiError = { message: 'Request cancelled', isNetworkError: false };
-      } else if (error.message?.includes('Network request failed') || error.isNetworkError) {
+      } else if (error?.message?.includes('Network request failed') || error?.isNetworkError) {
         apiError = { message: 'No internet connection', isNetworkError: true };
-      } else if (error.code === 'ECONNABORTED' || error.message?.includes('timeout') || error.isTimeout) {
+      } else if (error?.code === 'ECONNABORTED' || error?.message?.includes('timeout') || error?.isTimeout) {
         apiError = { message: 'Request timeout', isTimeout: true };
       } else {
         apiError = {
-          message: error.message || 'An error occurred',
-          status: error.response?.status || error.status,
-          details: error.response?.data || error.details,
-          isUnauthorized: error.response?.status === 401 || error.status === 401,
-          isRateLimited: error.response?.status === 429 || error.status === 429,
+          message: error?.message || 'An error occurred',
+          status: error?.response?.status || error?.status,
+          details: error?.response?.data || error?.details,
+          isUnauthorized: error?.response?.status === 401 || error?.status === 401,
+          isRateLimited: error?.response?.status === 429 || error?.status === 429,
           rawError: error,
         };
       }
@@ -357,7 +401,11 @@ async function executeRequestInternal<T = any>(
       const shouldRetry = (apiError.isNetworkError || apiError.isTimeout || apiError.isRateLimited) && attempt < maxRetries && canRetry(method, finalConfig);
       if (shouldRetry) {
         const delay = calculateBackoffWithJitter(attempt, 300, apiConfig.maxRetryDelay || 10000);
-        await new Promise(res => setTimeout(res, delay));
+        try {
+          await waitWithSignal(delay, finalConfig.signal);
+        } catch {
+          return { data: null, error: { message: 'Request cancelled', isNetworkError: false } };
+        }
         attempt++;
         continue;
       }
@@ -368,6 +416,126 @@ async function executeRequestInternal<T = any>(
   }
 
   return { data: null, error: lastError };
+}
+
+/**
+ * Shared upload executor for both global `apiClient.upload` and `createApiClient().upload`.
+ * Supports `onUploadProgress`, `onRequest`/`onResponse`/`onError` interceptors,
+ * 401 silent token refresh, and response schema validation.
+ */
+export async function executeUpload<T = any>(
+  url: string,
+  formData: any,
+  config?: Partial<ApiRequestConfig>,
+  customConfig?: ApiKitConfig,
+): Promise<RequestResult<T>> {
+  const apiConfig = customConfig || getApiKitConfig();
+  if (!url) {
+    return { data: null, error: { message: 'ApiKit: URL is required.' } };
+  }
+  if (!apiConfig.baseUrl && !url.startsWith('http://') && !url.startsWith('https://')) {
+    return { data: null, error: { message: 'ApiKit: baseUrl not configured. Please call configureApiKit first.' } };
+  }
+
+  let hasRefreshedToken = false;
+  let refreshedTokenOverride: string | null = null;
+
+  while (true) {
+    let token: string | null = refreshedTokenOverride;
+    if (!token && apiConfig.tokenStorage && !config?.skipToken) {
+      try {
+        token = await apiConfig.tokenStorage.getToken();
+      } catch {
+        // Ignore
+      }
+    }
+
+    const headers: Record<string, string> = {
+      ...apiConfig.headers,
+      ...config?.headers,
+    };
+    if (token && !config?.skipToken) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    if (config?.idempotencyKey && !headers['Idempotency-Key']) {
+      headers['Idempotency-Key'] = config.idempotencyKey;
+    }
+
+    const finalUrl = resolveUrl(url, apiConfig.baseUrl, config?.params);
+    let requestConfig: ApiRequestConfig = {
+      url: finalUrl,
+      method: config?.method || 'POST',
+      data: formData,
+      headers,
+      timeout: config?.timeout ?? apiConfig.timeout,
+      signal: config?.signal,
+      onUploadProgress: config?.onUploadProgress,
+    };
+
+    if (apiConfig.onRequest) {
+      requestConfig = await apiConfig.onRequest(requestConfig);
+    }
+
+    try {
+      const { promise } = uploadFile<T>(requestConfig.url, requestConfig.data ?? formData, {
+        ...config,
+        method: requestConfig.method,
+        headers: requestConfig.headers,
+        timeout: requestConfig.timeout,
+        signal: requestConfig.signal,
+        onUploadProgress: requestConfig.onUploadProgress,
+      });
+
+      let res = await promise;
+      if (apiConfig.onResponse) {
+        res = await apiConfig.onResponse(res);
+      }
+
+      let finalData = res.data;
+      if (config?.schema) {
+        const validation = await validateSchema<T>(config.schema, finalData);
+        if (!validation.success) {
+          let validationError: ApiError = {
+            message: 'ApiKit: Response schema validation failed',
+            status: res.status,
+            details: validation.error,
+          };
+          if (apiConfig.onError) validationError = await apiConfig.onError(validationError);
+          return { data: null, error: validationError, status: res.status, raw: res.raw };
+        }
+        finalData = validation.data as T;
+      }
+
+      return { data: finalData, error: null, status: res.status, raw: res.raw };
+    } catch (err: any) {
+      if (err?.status === 401) {
+        if (apiConfig.refreshToken && !hasRefreshedToken) {
+          hasRefreshedToken = true;
+          const newToken = await refreshAuthToken(apiConfig);
+          if (newToken) {
+            refreshedTokenOverride = newToken;
+            continue;
+          }
+        }
+        apiConfig.onUnauthorized?.();
+      }
+
+      let apiError: ApiError = {
+        message: err?.message || 'Upload failed',
+        status: err?.status,
+        details: err?.details,
+        isNetworkError: err?.isNetworkError,
+        isTimeout: err?.isTimeout,
+        isUnauthorized: err?.status === 401 || err?.isUnauthorized,
+        isRateLimited: err?.status === 429 || err?.isRateLimited,
+        rawError: err,
+      };
+      if (apiConfig.onError) {
+        apiError = await apiConfig.onError(apiError);
+      }
+      return { data: null, error: apiError, status: err?.status, raw: err?.raw };
+    }
+  }
 }
 
 /**
@@ -385,6 +553,10 @@ export async function executeRequest<T = any>(
 ): Promise<RequestResult<T>> {
   const dedupe = readDedupeKey(methodOrConfig, urlOrConfig, config, customConfig);
   if (!dedupe) return executeRequestInternal<T>(methodOrConfig, urlOrConfig, data, config, customConfig, customEngine);
+
+  if (dedupe.signal?.aborted) {
+    return cancelledResult();
+  }
 
   let entry = inFlightReads.get(dedupe.key);
   if (!entry) {
@@ -426,44 +598,7 @@ export const apiClient = {
     return executeRequest<T>(config);
   },
   async upload<T = any>(url: string, formData: any, config?: Partial<ApiRequestConfig>) {
-    const apiConfig = getApiKitConfig();
-    const fullUrl = url.startsWith('http://') || url.startsWith('https://') ? url : `${apiConfig.baseUrl}${url}`;
-
-    let token: string | null = null;
-    if (apiConfig.tokenStorage && !config?.skipToken) {
-      try {
-        token = await apiConfig.tokenStorage.getToken();
-      } catch {
-        // Ignore
-      }
-    }
-
-    const headers: Record<string, string> = {
-      ...apiConfig.headers,
-      ...config?.headers,
-    };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-
-    try {
-      const { promise } = uploadFile<T>(fullUrl, formData, {
-        ...config,
-        headers,
-      });
-      const res = await promise;
-      return { data: res.data, error: null, status: res.status, raw: res.raw };
-    } catch (err: any) {
-      return {
-        data: null,
-        error: {
-          message: err.message || 'Upload failed',
-          status: err.status,
-          details: err.details,
-          isNetworkError: err.isNetworkError,
-        },
-      };
-    }
+    return executeUpload<T>(url, formData, config);
   },
   offlineQueue,
 };

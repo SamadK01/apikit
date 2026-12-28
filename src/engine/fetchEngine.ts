@@ -36,9 +36,26 @@ export const fetchEngine: ApiEngine = {
       const response = await fetch(url, { method, headers: requestHeaders, body, signal: controller?.signal || signal });
       const contentType = response.headers.get('content-type') || '';
       let parsed: any;
-      if (response.status === 204 || response.status === 205) parsed = null;
-      else if (contentType.includes('json') || contentType.includes('+json')) parsed = await response.json();
-      else parsed = await response.text();
+      if (response.status === 204 || response.status === 205) {
+        parsed = null;
+      } else if (contentType.includes('json') || contentType.includes('+json')) {
+        if (typeof response.text === 'function') {
+          const text = await response.text();
+          if (!text.trim()) {
+            parsed = null;
+          } else {
+            try {
+              parsed = JSON.parse(text);
+            } catch {
+              parsed = text;
+            }
+          }
+        } else {
+          parsed = await response.json();
+        }
+      } else {
+        parsed = await response.text();
+      }
       const parsedHeaders: Record<string, string> = {};
       response.headers.forEach((value: string, key: string) => { parsedHeaders[key.toLowerCase()] = value; });
       return { data: parsed, status: response.status, headers: parsedHeaders, raw: response };

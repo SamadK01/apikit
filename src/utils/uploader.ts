@@ -9,7 +9,7 @@ export function uploadFile<T = any>(
   formData: any,
   options: UploadOptions = {}
 ): { promise: Promise<ApiResponse<T>>; cancel: () => void } {
-  let xhr: XMLHttpRequest | null = new XMLHttpRequest();
+  let xhr: XMLHttpRequest | null = typeof XMLHttpRequest !== 'undefined' ? new XMLHttpRequest() : null;
   let cancelled = false;
 
   const cancel = () => {
@@ -24,10 +24,34 @@ export function uploadFile<T = any>(
       return reject({ message: 'XMLHttpRequest is not available' });
     }
 
+    let settled = false;
+    const onAbortSignal = () => {
+      cancel();
+      finishReject({ message: 'Upload cancelled', isNetworkError: false });
+    };
+
+    const cleanup = () => {
+      options.signal?.removeEventListener('abort', onAbortSignal);
+    };
+
+    const finishResolve = (value: ApiResponse<T>) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    const finishReject = (reason: any) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(reason);
+    };
+
     xhr.open(options.method || 'POST', url);
 
     // Timeout
-    if (options.timeout) {
+    if (options.timeout && options.timeout > 0) {
       xhr.timeout = options.timeout;
     }
 
@@ -44,20 +68,18 @@ export function uploadFile<T = any>(
     if (options.signal) {
       if (options.signal.aborted) {
         cancel();
-        return reject({ message: 'Upload cancelled', isNetworkError: false });
+        return finishReject({ message: 'Upload cancelled', isNetworkError: false });
       }
-      options.signal.addEventListener('abort', () => {
-        cancel();
-        reject({ message: 'Upload cancelled', isNetworkError: false });
-      });
+      options.signal.addEventListener('abort', onAbortSignal, { once: true });
     }
 
-    // Progress listener
-    if (xhr.upload && options.onProgress) {
+    // Progress listener (supports both onUploadProgress from ApiRequestConfig and onProgress)
+    const progressHandler = options.onUploadProgress || options.onProgress;
+    if (xhr.upload && progressHandler) {
       xhr.upload.onprogress = (event: ProgressEvent) => {
-        if (event.lengthComputable) {
+        if (event.lengthComputable && event.total > 0) {
           const percent = Math.round((event.loaded / event.total) * 100);
-          options.onProgress?.({
+          progressHandler({
             loaded: event.loaded,
             total: event.total,
             percent,
@@ -73,35 +95,41 @@ export function uploadFile<T = any>(
 
       // Parse JSON if possible
       try {
-        if (typeof xhr.responseText === 'string') {
+        if (typeof xhr.responseText === 'string' && xhr.responseText.trim()) {
           data = JSON.parse(xhr.responseText);
+        } else if (xhr.responseText === '') {
+          data = null;
         }
       } catch {
         data = xhr.responseText || xhr.response;
       }
 
       // Parse headers
-      const rawHeaders = xhr.getAllResponseHeaders() || '';
+      const rawHeaders = typeof xhr.getAllResponseHeaders === 'function' ? xhr.getAllResponseHeaders() || '' : '';
       const headers: Record<string, string> = {};
       rawHeaders.trim().split(/[\r\n]+/).forEach(line => {
-        const parts = line.split(': ');
-        const header = parts.shift();
-        const value = parts.join(': ');
-        if (header) headers[header.toLowerCase()] = value;
+        if (!line) return;
+        const colonIdx = line.indexOf(':');
+        if (colonIdx === -1) return;
+        const headerName = line.slice(0, colonIdx).trim();
+        const value = line.slice(colonIdx + 1).trim();
+        if (headerName) headers[headerName.toLowerCase()] = value;
       });
 
       if (status >= 200 && status < 300) {
-        resolve({
+        finishResolve({
           data,
           status,
           headers,
           raw: xhr,
         });
       } else {
-        reject({
+        finishReject({
           message: `Upload failed with status ${status}`,
           status,
           details: data,
+          headers,
+          raw: xhr,
           isUnauthorized: status === 401,
           isRateLimited: status === 429,
         });
@@ -109,22 +137,23 @@ export function uploadFile<T = any>(
     };
 
     xhr.onerror = () => {
-      reject({
+      finishReject({
         message: 'Network request failed during upload',
         isNetworkError: true,
       });
     };
 
     xhr.ontimeout = () => {
-      reject({
+      finishReject({
         message: 'Upload timed out',
         isTimeout: true,
       });
     };
 
     xhr.onabort = () => {
-      reject({
+      finishReject({
         message: 'Upload cancelled',
+        isNetworkError: false,
       });
     };
 

@@ -1,45 +1,90 @@
 {
   "name": "react-native-apikit",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "main": "dist/index.js",
+  "module": "dist/esm/index.js",
   "types": "dist/index.d.ts",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/esm/index.js",
+      "require": "./dist/index.js"
+    },
+    "./ai": {
+      "types": "./dist/ai.d.ts",
+      "import": "./dist/esm/ai.js",
+      "require": "./dist/ai.js"
+    },
+    "./storage": {
+      "types": "./dist/storage.d.ts",
+      "import": "./dist/esm/storage.js",
+      "require": "./dist/storage.js"
+    },
+    "./offline": {
+      "types": "./dist/offline.d.ts",
+      "import": "./dist/esm/offline.js",
+      "require": "./dist/offline.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
+    "LICENSE",
     "README.md",
     "CHANGELOG.md",
-    "llms.txt"
+    "llms.txt",
+    "llms-full.txt"
   ],
   "scripts": {
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
     "test": "npm run build && node --test tests/*.test.js",
-    "build": "tsc && node scripts/minify.js",
+    "build": "npm run clean && tsc && tsc -p tsconfig.esm.json && node scripts/minify.js",
+    "typecheck": "tsc --noEmit",
     "prepare": "npm run build"
   },
   "keywords": [
     "react-native",
+    "react-native-new-architecture",
     "api",
     "fetch",
     "axios",
     "hooks",
+    "swr",
+    "useQuery",
+    "useMutation",
     "typescript",
     "expo",
+    "expo-fetch",
     "http-client",
     "api-client",
     "ai",
+    "ai-chat",
+    "ai-sdk",
+    "ai-agents",
     "llm",
+    "openai",
+    "anthropic",
+    "gemini",
+    "ollama",
     "streaming",
+    "streaming-json",
+    "reasoning",
     "sse",
+    "standard-schema",
     "offline-first",
     "rate-limiting",
     "mmkv",
     "upload-progress",
-    "token-refresh"
+    "token-refresh",
+    "zero-dependencies"
   ],
   "author": "SamadK01",
   "license": "MIT",
-  "description": "Ultra-lightweight, AI-ready API toolkit for React Native and Expo with LLM streaming, offline sync, automatic token refresh, smart rate-limiting, and upload tracking",
+  "description": "Zero-dependency, AI-native API & streaming toolkit for React Native and Expo — useAiChat, 60fps LLM/reasoning streaming, live partial JSON, useQuery SWR, useMutation, MMKV v4, offline sync, and silent 401 refresh",
   "repository": {
     "type": "git",
-    "url": "https://github.com/SamadK01/apikit.git"
+    "url": "git+https://github.com/SamadK01/apikit.git"
   },
   "homepage": "https://github.com/SamadK01/apikit#readme",
   "bugs": {
@@ -56,12 +101,24 @@
   },
   "peerDependencies": {
     "react": ">=17.0.0",
-    "react-native": ">=0.64.0"
-  },
-  "optionalDependencies": {
+    "react-native": ">=0.64.0",
     "@react-native-async-storage/async-storage": ">=1.19.0",
     "axios": ">=0.27.0",
     "expo-secure-store": ">=12.0.0",
     "react-native-mmkv": ">=3.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@react-native-async-storage/async-storage": {
+      "optional": true
+    },
+    "axios": {
+      "optional": true
+    },
+    "expo-secure-store": {
+      "optional": true
+    },
+    "react-native-mmkv": {
+      "optional": true
+    }
   }
 }

@@ -1,20 +1,24 @@
-import { ApiError, KeyValueStorage, OfflineMutation, OfflineSyncResult } from '../types';
+import { ApiError, ApiMethod, KeyValueStorage, OfflineMutation, OfflineSyncResult } from '../types';
 type RequestClient = {
     request: (config: {
         url: string;
-        method: string;
+        method: ApiMethod;
         data?: unknown;
         headers?: Record<string, string>;
+        idempotencyKey?: string;
+        offlineQueue?: boolean;
     }) => Promise<{
         data: unknown;
         error: ApiError | null;
     }>;
 };
+type QueueListener = (pending: OfflineMutation[]) => void;
 /** FIFO persistence for mutations that fail because the device is offline. */
 export declare const offlineQueue: {
     setStorage(nextStorage: KeyValueStorage | null): void;
     setMaxRetries(value: number | undefined): void;
     getPending(): Promise<OfflineMutation[]>;
+    subscribe(listener: QueueListener): () => void;
     add(mutation: Omit<OfflineMutation, "id" | "timestamp" | "retryCount">): Promise<string>;
     remove(id: string): Promise<void>;
     clear(): Promise<void>;

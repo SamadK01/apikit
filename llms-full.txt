@@ -1,0 +1,221 @@
+# react-native-apikit — Complete LLM Reference (v3.0.0)
+
+`react-native-apikit` is a zero-dependency, TypeScript-first, dual ESM/CJS API, SWR, offline-sync, and AI streaming toolkit built for React Native, Expo (`expo/fetch`, Expo Go, Dev Builds), Hermes, and the React Native New Architecture.
+
+## Installation & Entry Points
+
+```sh
+npm install react-native-apikit
+```
+
+Optional peer integrations (declared in `peerDependenciesMeta`, never auto-installed):
+- `react-native-mmkv` (v4 Nitro `createMMKV`/`.remove` AND v3 `new MMKV`/`.delete`)
+- `@react-native-async-storage/async-storage`
+- `expo-secure-store`
+- `axios`
+
+Subpath imports for tree-shaking:
+- `react-native-apikit` (all exports)
+- `react-native-apikit/ai` (`useAiChat`, `useAiStream`, `useAgentTool`, `executeAiStream`, `executeAgentTool`, `parsePartialJson`, `parseAiStreamLine`, `buildChatRequestBody`)
+- `react-native-apikit/storage` (`mmkvToken`, `mmkvStorage`, `createMMKVTokenStorage`, `createMMKVStorage`, `asyncStorageToken`, `asyncStorage`, `secureStoreToken`, `secureStore`, `memoryCache`, `createMemoryCache`)
+- `react-native-apikit/offline` (`offlineQueue`, `useOfflineQueue`)
+
+---
+
+## Global Configuration
+
+```ts
+import { AppState } from 'react-native';
+import { configureApiKit, mmkvToken, mmkvStorage, createMemoryCache } from 'react-native-apikit';
+
+configureApiKit({
+  baseUrl: 'https://api.example.com',
+  tokenStorage: mmkvToken,
+  offlineStorage: mmkvStorage,
+  cache: createMemoryCache(200),
+  cacheNamespace: userId,
+  timeout: 10_000,
+  retry: 2,
+  retryAfter429: true,
+  refreshToken: async () => {
+    const res = await fetch('https://api.example.com/auth/refresh', { method: 'POST' });
+    const json = await res.json();
+    return json.accessToken || null;
+  },
+  onTokenRefreshFailed: () => logout(),
+  onUnauthorized: () => navigateToLogin(),
+  subscribeFocus: onFocus => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') onFocus();
+    });
+    return () => sub.remove();
+  },
+  // Optional Expo fetch override for streaming:
+  // streamFetch: expoFetch,
+});
+```
+
+---
+
+## Multi-Turn AI Chat (`useAiChat`)
+
+```tsx
+import { useAiChat, mmkvStorage } from 'react-native-apikit/ai';
+
+const chat = useAiChat({
+  endpoint: '/v1/responses',
+  preset: 'responses', // 'openai' | 'responses' | 'anthropic' | 'gemini' | 'ollama' | 'custom'
+  model: 'gpt-5',
+  systemPrompt: 'Be concise and helpful.',
+  persistKey: 'chat:default',
+  storage: mmkvStorage,
+  tools: {
+    get_weather: async ({ city }: { city: string }) => ({ city, tempC: 30 }),
+  },
+  maxToolRounds: 3,
+  onFinish: (assistantMessage, allMessages) => console.log(assistantMessage.usage),
+});
+
+await chat.send('What is the weather in Karachi?');
+await chat.regenerate();
+await chat.editAndResend(chat.messages[0].id, 'What is the weather in Islamabad?');
+chat.stop();
+chat.clear();
+```
+
+---
+
+## Streaming Text, Reasoning & Live Partial JSON (`useAiStream`)
+
+```tsx
+import { useAiStream } from 'react-native-apikit/ai';
+import { z } from 'zod';
+
+const RecipeSchema = z.object({
+  title: z.string(),
+  prepMinutes: z.number(),
+  steps: z.array(z.string()),
+});
+
+const { text, reasoning, data, toolCalls, isStreaming, usage, metrics, error, stream, stop, reset } =
+  useAiStream<z.infer<typeof RecipeSchema>>();
+
+await stream('/v1/chat/completions', {
+  body: {
+    model: 'gpt-4o-mini',
+    stream: true,
+    messages: [{ role: 'user', content: 'Return JSON recipe for Karahi' }],
+  },
+  schema: RecipeSchema, // parses live partial JSON into `data`, validates on completion
+  throttleMs: 32,       // 60fps UI snapshot batching (0 for immediate)
+  onPartialData: partial => console.log('Partial title:', partial.title),
+  onReasoning: (delta, fullReasoning) => console.log('Thinking:', delta),
+});
+```
+
+Non-React streaming:
+
+```ts
+import { executeAiStream } from 'react-native-apikit/ai';
+
+const result = await executeAiStream('https://api.example.com/v1/responses', {
+  body: { model: 'gpt-5', stream: true, input: 'Hello' },
+});
+console.log(result.text, result.reasoning, result.usage, result.metrics);
+```
+
+---
+
+## Declarative SWR (`useQuery`) & Optimistic Mutations (`useMutation`)
+
+```tsx
+import { useQuery, useMutation, setQueryData, invalidateQueries, prefetchQuery } from 'react-native-apikit';
+
+const { data, isLoading, isValidating, refetch, mutateData } = useQuery<Todo[]>('/todos', {
+  params: { status: 'open' },
+  tags: ['todos'],
+  staleTime: 30_000,
+  keepPreviousData: true,
+  schema: TodoListSchema,
+});
+
+const addTodo = useMutation<Todo, { title: string }>(
+  { url: '/todos', method: 'POST', config: { offlineQueue: true, idempotencyKey: 'todo-create' } },
+  {
+    invalidateTags: ['todos'],
+    onMutate: vars => setQueryData<Todo[]>('/todos', prev => [{ id: 'temp', title: vars.title }, ...(prev || [])], { params: { status: 'open' } }),
+    onError: (_err, _vars, prev) => {
+      if (prev) setQueryData('/todos', prev, { params: { status: 'open' } });
+    },
+  },
+);
+
+addTodo.mutate({ title: 'Ship v3.0' });
+```
+
+---
+
+## Imperative REST (`useApi`, `apiClient`, `createApiClient`, `usePaginatedApi`)
+
+```tsx
+import { useApi, usePaginatedApi, apiClient, createApiClient } from 'react-native-apikit';
+
+// Component hook (stable method refs, safe in useEffect deps, aborts on unmount)
+const { get, post, data, loading, error, reset } = useApi<User>();
+useEffect(() => { get('/me'); }, [get]);
+
+// Service layer
+const res = await apiClient.get<User>('/me', { schema: UserSchema });
+
+// Isolated service client with its own scoped useApi hook
+const billing = createApiClient({ baseUrl: 'https://billing.example.com', timeout: 15_000 });
+const { data: invoices, get: getInvoices } = billing.useApi<Invoice[]>();
+
+// Cursor pagination
+const feed = usePaginatedApi<Post>('/feed', {
+  mode: 'cursor',
+  pageSize: 20,
+  cursorParamName: 'after',
+  getPage: r => ({ items: r.items, nextCursor: r.nextCursor, hasMore: r.hasMore }),
+});
+```
+
+---
+
+## Agent Tools (`useAgentTool` & `executeAgentTool`)
+
+```tsx
+import { useAgentTool } from 'react-native-apikit/ai';
+
+const weatherTool = useAgentTool({
+  endpoint: '/agent/tools',
+  name: 'get_weather',
+  description: 'Fetch weather for a city',
+  schema: WeatherArgsSchema, // Standard Schema v1, Zod, Valibot, ArkType, Yup
+  maxCorrectionAttempts: 1,
+  onExecute: async args => fetchWeather(args.city),
+});
+
+const { data, output, telemetry, error } = await weatherTool.execute({ prompt: 'Karachi weather' });
+```
+
+---
+
+## Offline Queue (`offlineQueue` & `useOfflineQueue`) & Uploads
+
+```tsx
+import { useOfflineQueue, offlineQueue, apiClient } from 'react-native-apikit';
+
+const { pendingCount, isSyncing, sync } = useOfflineQueue();
+
+await apiClient.post('/likes/42', {}, {
+  offlineQueue: true,
+  idempotencyKey: 'like:user1:42',
+  retryUnsafe: true,
+});
+
+// Upload with progress, interceptors, and 401 refresh
+await apiClient.upload('/me/avatar', formData, {
+  onUploadProgress: ({ percent }) => setPercent(percent),
+});
+```
